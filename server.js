@@ -1293,32 +1293,35 @@ function normalizeVolumePath(input) {
 }
 
 /**
- * 解析容器上的某个卷挂载点。只接受 Inspect 结果中真实存在的 volume 类型挂载，
+ * 解析容器上的挂载点。只接受 Inspect 结果中真实存在的 volume / bind 类型挂载，
  * 而不是客户端直接传入的宿主机路径，避免任意路径读取。
  */
 async function getVolumeAccess(containerId, mountDestination) {
   const destination = String(mountDestination || '');
-  if (!destination.startsWith('/')) throw httpError('缺少数据卷挂载路径', 400);
+  if (!destination.startsWith('/')) throw httpError('缺少挂载路径', 400);
   const wanted = path.posix.normalize(destination);
   const inspect = await dockerJSON('GET', `/containers/${encodeURIComponent(containerId)}/json`);
   const mount = (inspect.Mounts || []).find(
     (item) =>
-      item.Type === 'volume' &&
+      (item.Type === 'volume' || item.Type === 'bind') &&
       path.posix.normalize(item.Destination || '') === wanted,
   );
-  if (!mount) throw httpError('该挂载点不是此容器的数据卷', 404);
-  if (!mount.Source) throw httpError('该数据卷没有可访问的宿主路径', 400);
+  if (!mount) throw httpError('该挂载点不是此容器的数据卷或绑定挂载', 404);
+  if (!mount.Source) throw httpError('该挂载点没有可访问的宿主路径', 400);
 
   let root;
+  let info;
   try {
     root = await fsp.realpath(mount.Source);
-    const info = await fsp.stat(root);
-    if (!info.isDirectory()) throw new Error('not a directory');
+    info = await fsp.stat(root);
   } catch {
     throw httpError(
-      '无法访问数据卷所在的宿主机目录。请确认 DockDeck 能访问 Docker 数据卷目录（容器部署时需挂载 /var/lib/docker/volumes）',
+      '无法访问挂载源目录。请确认 DockDeck 能访问宿主机上的数据卷或绑定挂载路径（容器部署时需挂载对应目录）',
       503,
     );
+  }
+  if (!info.isDirectory()) {
+    throw httpError('只能管理目录类型的数据卷或绑定挂载', 400);
   }
 
   return {
@@ -1487,7 +1490,7 @@ async function readVolumeFile(containerId, searchParams) {
 
 async function writeVolumeFile(containerId, body) {
   const access = await getVolumeAccess(containerId, body.mount);
-  if (access.readOnly) throw httpError('该数据卷以只读方式挂载', 403);
+  if (access.readOnly) throw httpError('该挂载以只读方式挂载', 403);
   const segments = normalizeVolumePath(body.path || '');
   if (segments.length === 0) throw httpError('请填写文件名', 400);
   if (typeof body.content !== 'string') throw httpError('文件内容格式无效', 400);
@@ -1544,7 +1547,7 @@ async function writeVolumeFile(containerId, body) {
 
 async function createVolumeDir(containerId, body) {
   const access = await getVolumeAccess(containerId, body.mount);
-  if (access.readOnly) throw httpError('该数据卷以只读方式挂载', 403);
+  if (access.readOnly) throw httpError('该挂载以只读方式挂载', 403);
   const segments = normalizeVolumePath(body.path || '');
   if (segments.length === 0) throw httpError('请填写文件夹名称', 400);
   const name = segments.pop();
@@ -1571,7 +1574,7 @@ async function createVolumeDir(containerId, body) {
 
 async function deleteVolumePath(containerId, searchParams) {
   const access = await getVolumeAccess(containerId, searchParams.get('mount'));
-  if (access.readOnly) throw httpError('该数据卷以只读方式挂载', 403);
+  if (access.readOnly) throw httpError('该挂载以只读方式挂载', 403);
   const segments = normalizeVolumePath(searchParams.get('path') || '');
   if (segments.length === 0) throw httpError('不能删除数据卷根目录', 400);
 

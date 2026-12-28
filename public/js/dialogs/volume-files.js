@@ -1,4 +1,4 @@
-/* 数据卷文件管理弹层：浏览、查看、编辑、创建、删除与下载 */
+/* 挂载文件管理弹层（数据卷 / 绑定挂载）：浏览、查看、编辑、创建、删除与下载 */
 
 import { api } from '../api.js';
 import {
@@ -93,7 +93,6 @@ function entryIcon(entry) {
 
 export function openVolumeFileManager({ containerId, containerName, mount }) {
   const mountPath = mount.Destination;
-  const volumeName = mount.Name || '';
   let alive = true;
   let listSeq = 0;
   let fileSeq = 0;
@@ -109,9 +108,10 @@ export function openVolumeFileManager({ containerId, containerName, mount }) {
     readOnly: mount.RW === false,
   };
 
-  const subtitle = `${containerName || '容器'} · 挂载于 ${mountPath}${mount.RW === false ? ' · 只读' : ''}`;
+  const mountTypeLabel = mount.Type === 'bind' ? '绑定挂载' : '数据卷';
+  const subtitle = `${containerName || '容器'} · ${mountTypeLabel} · 挂载于 ${mountPath}${mount.RW === false ? ' · 只读' : ''}`;
   const modal = openModal({
-    title: '数据卷文件管理',
+    title: '挂载文件管理',
     subtitle,
     size: 'xl',
     className: 'modal-files',

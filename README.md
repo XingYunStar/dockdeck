@@ -4,14 +4,14 @@
 
 <h1 align="center">DockDeck</h1>
 
-<p align="center">零依赖的 Docker 可视化控制台 —— 用浏览器管理容器、镜像、数据卷、网络和磁盘空间，查看每个容器的 CPU、内存、网络与磁盘 I/O，并浏览和编辑数据卷中的文件。</p>
+<p align="center">零依赖的 Docker 可视化控制台 —— 用浏览器管理容器、镜像、数据卷、网络和磁盘空间，查看每个容器的 CPU、内存、网络与磁盘 I/O，并浏览和编辑数据卷及绑定挂载中的文件。</p>
 
 ![DockDeck 概览](docs/screenshot-overview.png)
 
 ![资源监控](docs/screenshot-resources.png)
 
 <p align="center">
-  <img src="docs/screenshot-file-manager.png" width="49%" alt="数据卷文件管理">
+  <img src="docs/screenshot-file-manager.png" width="49%" alt="挂载文件管理">
   <img src="docs/screenshot-file-editor.png" width="49%" alt="文件编辑">
 </p>
 
@@ -21,7 +21,7 @@
 | --- | --- |
 | 概览 | 容器 / 镜像 / 卷 / 网络统计、容器状态环形图、内存占用 Top 6、存储占用、引擎信息、最近事件 |
 | 资源监控 | 运行中容器的 CPU、内存、网络收发、磁盘读写与 PIDs，支持按资源排序、搜索，小字显示最近采样速率 |
-| 容器 | 列表、状态筛选、搜索、启动 / 停止 / 重启 / 恢复 / 删除、CPU / 内存 / 网络 / 磁盘 I/O 详情、实时日志、详情抽屉、非交互式 `exec`；点击数据卷挂载可进入文件管理 |
+| 容器 | 列表、状态筛选、搜索、启动 / 停止 / 重启 / 恢复 / 删除、CPU / 内存 / 网络 / 磁盘 I/O 详情、实时日志、详情抽屉、非交互式 `exec`；点击数据卷 / 绑定挂载可进入文件管理 |
 | 镜像 | 列表、搜索、拉取（分层进度）、查看详情、从镜像创建容器、删除 |
 | 数据卷 | 列表、搜索、按使用状态筛选、创建、删除（显示占用大小与挂载点） |
 | 网络 | 列表、搜索、创建（支持桥接 / overlay 等及子网、网关）、查看详情与连接容器、删除（内置网络受保护） |
@@ -32,7 +32,7 @@
 - 深色 / 浅色主题，自动跟随系统，也可手动切换并记住选择。
 - 自动刷新（3 / 5 / 10 / 30 秒或关闭），也可以手动刷新。
 - 资源监控页与容器详情抽屉实时展示 CPU、内存、网络和磁盘 I/O；网络 / 磁盘同时显示累计值与相邻采样速率。
-- 支持在容器详情中点击数据卷，浏览目录、查看和编辑文本文件、新建文件 / 文件夹、删除和下载文件（只读挂载自动只读）。
+- 支持在容器详情中点击数据卷或绑定挂载，浏览目录、查看和编辑文本文件、新建文件 / 文件夹、删除和下载文件（只读挂载自动只读）。
 - 响应式布局，手机端使用抽屉式导航。
 - 后端零第三方依赖，直接调用 Docker Engine API；不需要安装 Docker CLI 或 Docker SDK。
 - 所有页面均在浏览器侧调用同源 API，不依赖 CDN 或外部资源。
@@ -43,7 +43,7 @@
 
 - Node.js >= 20
 - 本机正在运行 Docker Engine，且当前用户可访问 Docker Socket（通常为 `/var/run/docker.sock`）
-- 如需使用数据卷文件管理，DockDeck 进程还需能访问 Docker 数据卷在宿主机上的目录（通常为 `/var/lib/docker/volumes`）
+- 如需使用挂载文件管理，DockDeck 进程还需能访问 Docker 数据卷目录（通常为 `/var/lib/docker/volumes`）以及绑定挂载的源目录
 
 ```bash
 cd docker
@@ -83,15 +83,15 @@ DOCKER_HOST=tcp://127.0.0.1:2375 node server.js
   - 点击行或名称打开详情抽屉，可查看 CPU / 内存、网络、挂载、环境变量、标签，并执行命令。
   - 详情中的“执行命令”通过 `/bin/sh -c` 执行非交互式命令，最长 30 秒；不是完整 TTY。
   - 日志弹窗先加载最近 300 行，再通过 Server-Sent Events 实时跟随；关闭弹窗即断开日志流。
-- **数据卷文件管理**
-  - 在容器详情抽屉的“挂载”区域，点击数据卷行或“文件”按钮即可进入文件管理。
-  - 仅对 `volume` 类型的数据卷开放；bind 挂载不会显示文件入口。
+- **挂载文件管理（数据卷 / 绑定挂载）**
+  - 在容器详情抽屉的“挂载”区域，点击数据卷 / 绑定挂载行或“文件”按钮即可进入文件管理。
+  - 支持 Docker `volume` 与 `bind` 两种挂载；`tmpfs` 等特殊挂载暂不支持，bind 挂载的源路径必须是目录。
   - 支持浏览目录、查看和编辑 UTF-8 文本文件（最大 1 MiB）、新建文件 / 文件夹、删除和下载。
   - 二进制文件和超过 1 MiB 的文件不支持在线编辑，但可以下载查看。
   - 只读挂载会自动切换为只读模式，禁止新建、修改和删除。
   - 有未保存修改时，按 `Esc`、返回或关闭会提示确认；保存后立即写入卷内文件。
   - 文件列表最多展示前 2000 项（按目录优先排序），符号链接和特殊文件不支持在线打开；修改文件后是否立即被应用读取取决于容器内程序。
-  - 容器停止后仍可浏览其数据卷文件，只要容器本身仍存在。该功能依赖 DockDeck 对宿主机数据卷目录的访问权限。
+  - 容器停止后仍可浏览其挂载文件，只要容器本身仍存在。该功能依赖 DockDeck 对宿主机数据卷 / 绑定挂载目录的访问权限。
 - **创建容器**
   - 镜像必须已在本地；如果不存在，请先去“镜像”页面拉取（或直接使用已有镜像的标签）。
   - 端口映射每行一条：`8080:80`、`127.0.0.1:8080:80`、`8080:80/udp`。
@@ -133,7 +133,9 @@ docker run -d --name dockdeck --restart unless-stopped \
 docker compose up -d --build
 ```
 
-镜像内通过 `HOST=0.0.0.0` 监听，Compose 将端口发布到宿主机 `127.0.0.1:8090`。容器需要挂载 Docker Socket 才能管理宿主机的 Docker；容器内进程默认以 root 运行以便访问 Socket。数据卷文件管理另外需要挂载 `/var/lib/docker/volumes`，让容器内能访问数据卷的宿主路径；如果 Docker 使用自定义 `data-root`，请改为实际的数据卷目录。如果使用远程 Docker 主机，宿主机路径在 DockDeck 所在机器上不可见，文件管理将不可用。
+镜像内通过 `HOST=0.0.0.0` 监听，Compose 将端口发布到宿主机 `127.0.0.1:8090`。容器需要挂载 Docker Socket 才能管理宿主机的 Docker；容器内进程默认以 root 运行以便访问 Socket。挂载文件管理另外需要挂载 `/var/lib/docker/volumes`，让容器内能访问数据卷的宿主路径；如果 Docker 使用自定义 `data-root`，请改为实际的数据卷目录。绑定挂载的源目录也需要以相同绝对路径挂载进 DockDeck 容器，例如在 `docker run` 中增加 `-v /srv/app-data:/srv/app-data`。
+
+如果使用远程 Docker 主机，宿主机路径在 DockDeck 所在机器上不可见，文件管理将不可用。
 
 ## 安全提示
 
@@ -142,7 +144,7 @@ docker compose up -d --build
 - 默认只监听 `127.0.0.1`。不要在没有额外防护的情况下改成 `0.0.0.0` 并暴露到公网。
 - 本应用**没有内置登录或鉴权**。需要远程访问时，请使用防火墙、VPN、SSH 隧道或带认证的反向代理（并启用 HTTPS）。
 - 通过 `DOCKER_HOST` 使用 TCP 连接时，本项目没有实现 TLS；不要把未加密的 Docker TCP 端口暴露到不可信网络。
-- 数据卷文件管理可以直接读写卷内文件；请确认你信任所有能访问本控制台的人，并为 Docker 数据卷目录设置合适的权限。
+- 挂载文件管理可以直接读写数据卷和绑定挂载内的文件；请确认你信任所有能访问本控制台的人，并为这些宿主目录设置合适的权限。
 - 清理、删除等破坏性操作均会二次确认，但确认后不可恢复。
 
 ## 项目结构
@@ -161,7 +163,7 @@ docker compose up -d --build
 │       ├── utils.js          # 图标、格式化、弹层、Toast、确认框
 │       ├── widgets.js        # 概览 / 系统页复用组件
 │       ├── pages/            # overview / resources / containers / images / volumes / networks / system
-│       └── dialogs/          # 容器、镜像、数据卷文件管理弹层
+│       └── dialogs/          # 容器、镜像、挂载文件管理弹层
 ├── docs/                     # 文档截图
 ├── Dockerfile
 └── compose.yaml
@@ -185,7 +187,7 @@ docker compose up -d --build
 | `GET` | `/api/containers/:id/logs/stream` | 实时日志（SSE） |
 | `POST` | `/api/containers/:id/:action` | 容器状态操作：`start` / `stop` / `restart` / `kill` / `pause` / `unpause` |
 | `POST` | `/api/containers/:id/exec` | 执行非交互式命令 |
-| `GET` | `/api/containers/:id/files?mount=/data&path=dir` | 列出数据卷目录 |
+| `GET` | `/api/containers/:id/files?mount=/data&path=dir` | 列出数据卷 / 绑定挂载目录 |
 | `GET` | `/api/containers/:id/files/content?mount=/data&path=dir/file` | 读取文本文件 |
 | `PUT` | `/api/containers/:id/files/content` | 写入 / 覆盖文件（也可用 `createOnly` 新建） |
 | `POST` | `/api/containers/:id/files/mkdir` | 新建文件夹 |
@@ -209,8 +211,8 @@ docker compose up -d --build
 - 没有用户体系和权限隔离，请用本机访问或外层代理鉴权。
 - 资源监控基于 Docker 的 `stats` 接口；容器很多时，一次全量采集可能需要数秒，建议适当调大自动刷新间隔。
 - 网络 / 磁盘 I/O 的速率由相邻两次采样计算，容器重启后累计计数会重置。
-- 数据卷文件管理依赖宿主机上的数据卷路径；使用 Docker 运行时需要挂载 `/var/lib/docker/volumes`，远程 Docker 主机或非本地卷驱动暂不支持。
-- 文件管理仅支持文本文件（UTF-8、最大 1 MiB）在线编辑；二进制文件、超大文件只支持下载；列表最多展示前 2000 项，符号链接和特殊文件不能在线打开；不支持上传、重命名和 bind 挂载。
+- 挂载文件管理依赖宿主机上的数据卷 / 绑定挂载路径；使用 Docker 运行时需要挂载 `/var/lib/docker/volumes`，绑定挂载还需要挂载对应源目录；远程 Docker 主机或非本地卷驱动暂不支持。
+- 文件管理仅支持文本文件（UTF-8、最大 1 MiB）在线编辑；二进制文件、超大文件只支持下载；列表最多展示前 2000 项，符号链接和特殊文件不能在线打开；不支持上传、重命名、单文件 bind、tmpfs 等特殊挂载。
 - 事件缓冲区只保存在内存中，重启服务后会重新从 Docker 读取最近 30 分钟内可用的事件；不会持久化历史日志。
 - 数据刷新间隔由前端 `setInterval` 控制；页面在后台时暂停自动刷新。
 
