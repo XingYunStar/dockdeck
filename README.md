@@ -1,0 +1,181 @@
+<p align="center">
+  <img src="public/favicon.svg" width="64" height="64" alt="DockDeck">
+</p>
+
+<h1 align="center">DockDeck</h1>
+
+<p align="center">零依赖的 Docker 可视化控制台 —— 用浏览器管理容器、镜像、数据卷、网络和磁盘空间。</p>
+
+![DockDeck 概览](docs/screenshot-overview.png)
+
+## 功能
+
+| 页面 | 能力 |
+| --- | --- |
+| 概览 | 容器 / 镜像 / 卷 / 网络统计、容器状态环形图、内存占用 Top 6、存储占用、引擎信息、最近事件 |
+| 容器 | 列表、状态筛选、搜索、启动 / 停止 / 重启 / 恢复 / 删除、资源统计、实时日志、详情抽屉、非交互式 `exec` |
+| 镜像 | 列表、搜索、拉取（分层进度）、查看详情、从镜像创建容器、删除 |
+| 数据卷 | 列表、搜索、按使用状态筛选、创建、删除（显示占用大小与挂载点） |
+| 网络 | 列表、搜索、创建（支持桥接 / overlay 等及子网、网关）、查看详情与连接容器、删除（内置网络受保护） |
+| 系统 | 引擎与存储详情、按需清理停止容器 / 悬空镜像 / 未使用镜像 / 卷 / 网络 / 构建缓存 / 一键安全清理 |
+
+其他：
+
+- 深色 / 浅色主题，自动跟随系统，也可手动切换并记住选择。
+- 自动刷新（3 / 5 / 10 / 30 秒或关闭），也可以手动刷新。
+- 响应式布局，手机端使用抽屉式导航。
+- 后端零第三方依赖，直接调用 Docker Engine API；不需要安装 Docker CLI 或 Docker SDK。
+- 所有页面均在浏览器侧调用同源 API，不依赖 CDN 或外部资源。
+
+## 快速开始
+
+前置条件：
+
+- Node.js >= 20
+- 本机正在运行 Docker Engine，且当前用户可访问 Docker Socket（通常为 `/var/run/docker.sock`）
+
+```bash
+cd docker
+node server.js
+# 或者
+npm start
+```
+
+不需要 `npm install`，项目没有第三方依赖。启动后访问：
+
+**http://127.0.0.1:8090**
+
+开发时可以使用 `npm run dev`（基于 Node 的 `--watch` 自动重启）。
+
+### 配置
+
+| 环境变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `PORT` | `8090` | HTTP 监听端口 |
+| `HOST` | `127.0.0.1` | HTTP 监听地址；改为 `0.0.0.0` 可供局域网访问 |
+| `DOCKER_SOCKET` | `/var/run/docker.sock` | Docker Unix Socket 路径 |
+| `DOCKER_HOST` | 空 | 也可设为 `unix:///path/to/docker.sock` 或 `tcp://host:2375` |
+
+示例：
+
+```bash
+HOST=0.0.0.0 PORT=9000 node server.js
+DOCKER_HOST=tcp://127.0.0.1:2375 node server.js
+```
+
+## 使用说明
+
+- 顶栏的“自动刷新”控制当前页面的数据刷新频率；点击右侧刷新按钮可立即刷新。
+- 按 `Esc` 关闭最上层的详情抽屉 / 弹窗 / 确认框，点击遮罩也可以关闭。
+- **容器**
+  - 列表操作按钮依次为：启动/停止（或恢复）、重启、日志、删除。
+  - 点击行或名称打开详情抽屉，可查看 CPU / 内存、网络、挂载、环境变量、标签，并执行命令。
+  - 详情中的“执行命令”通过 `/bin/sh -c` 执行非交互式命令，最长 30 秒；不是完整 TTY。
+  - 日志弹窗先加载最近 300 行，再通过 Server-Sent Events 实时跟随；关闭弹窗即断开日志流。
+- **创建容器**
+  - 镜像必须已在本地；如果不存在，请先去“镜像”页面拉取（或直接使用已有镜像的标签）。
+  - 端口映射每行一条：`8080:80`、`127.0.0.1:8080:80`、`8080:80/udp`。
+  - 数据卷每行一条：`/host/data:/data` 或 `my-volume:/data:ro`。宿主机路径必须是绝对路径。
+  - 环境变量每行一条：`KEY=VALUE`。
+  - 启动命令支持单引号、双引号和反斜杠转义；留空使用镜像默认命令。
+- **镜像**
+  - 拉取镜像时如果不写标签，默认拉取 `latest`；进度按镜像层统计。
+  - 使用中的镜像可以查看使用的容器数量；删除失败时 Docker 的错误会显示在通知中。
+- **数据卷 / 网络**
+  - 数据卷大小来自 Docker 的 `system df`；使用中的卷或网络需要先处理相关容器。
+  - `bridge`、`host`、`none`、`ingress` 等内置网络不可删除。
+- **清理**
+  - 所有清理操作都有确认步骤，并展示删除数量与释放空间。
+  - “清理未使用镜像”和“清理未使用卷”会删除带标签 / 命名的闲置资源，已有红色提示；请确认后再执行。
+  - “一键安全清理”等价于清理停止的容器、悬空镜像、未使用网络和构建缓存，不删除数据卷与带标签的未使用镜像。
+
+## 用 Docker 运行
+
+直接构建并运行：
+
+```bash
+docker build -t dockdeck .
+docker run -d --name dockdeck --restart unless-stopped \
+  -p 127.0.0.1:8090:8090 \
+  -v /var/run/docker.sock:/var/run/docker.sock \
+  dockdeck
+```
+
+或者使用 Compose：
+
+```bash
+docker compose up -d --build
+```
+
+镜像内通过 `HOST=0.0.0.0` 监听，Compose 将端口发布到宿主机 `127.0.0.1:8090`。容器需要挂载 Docker Socket 才能管理宿主机的 Docker；容器内进程默认以 root 运行以便访问 Socket。
+
+## 安全提示
+
+> Docker Socket 的访问权限基本等同于宿主机 root 权限，请把 DockDeck 当作管理员工具对待。
+
+- 默认只监听 `127.0.0.1`。不要在没有额外防护的情况下改成 `0.0.0.0` 并暴露到公网。
+- 本应用**没有内置登录或鉴权**。需要远程访问时，请使用防火墙、VPN、SSH 隧道或带认证的反向代理（并启用 HTTPS）。
+- 通过 `DOCKER_HOST` 使用 TCP 连接时，本项目没有实现 TLS；不要把未加密的 Docker TCP 端口暴露到不可信网络。
+- 清理、删除等破坏性操作均会二次确认，但确认后不可恢复。
+
+## 项目结构
+
+```text
+.
+├── server.js                 # Node HTTP 服务 + Docker Engine API 封装 / 事件采集
+├── public/
+│   ├── index.html
+│   ├── favicon.svg
+│   ├── css/
+│   │   └── style.css         # 主题变量、组件、响应式样式
+│   └── js/
+│       ├── app.js            # 路由、壳层、自动刷新、健康检查
+│       ├── api.js            # 前端 API 封装与流式拉取
+│       ├── utils.js          # 图标、格式化、弹层、Toast、确认框
+│       ├── widgets.js        # 概览 / 系统页复用组件
+│       ├── pages/            # overview / containers / images / volumes / networks / system
+│       └── dialogs/          # 容器、镜像相关弹层
+├── docs/                     # 文档截图
+├── Dockerfile
+└── compose.yaml
+```
+
+后端在启动时会从 Docker 读取最近 30 分钟内的生命周期事件，并保持一个带过滤条件的事件流连接（只关注 start / stop / create / destroy / pull 等动作，排除大量 `exec_*` 噪声）。事件保存在内存环形缓冲区中，因此概览页的“最近事件”在高频 exec 环境下也能稳定显示，同时避免前端反复向 Docker 查询事件。
+
+## 主要 API
+
+| 方法 | 路径 | 说明 |
+| --- | --- | --- |
+| `GET` | `/api/health` | 引擎状态与资源计数（侧边栏、轮询） |
+| `GET` | `/api/overview` | 概览聚合数据 |
+| `GET` | `/api/stats` | 运行中容器内存占用 |
+| `GET` | `/api/events?minutes=30` | 最近的生命周期事件 |
+| `GET` / `POST` | `/api/containers` | 列表 / 创建容器 |
+| `GET` / `DELETE` | `/api/containers/:id` | 详情 / 删除容器 |
+| `GET` | `/api/containers/:id/stats` | 容器 CPU 与内存 |
+| `GET` | `/api/containers/:id/logs` | 日志快照 |
+| `GET` | `/api/containers/:id/logs/stream` | 实时日志（SSE） |
+| `POST` | `/api/containers/:id/:action` | 容器状态操作：`start` / `stop` / `restart` / `kill` / `pause` / `unpause` |
+| `POST` | `/api/containers/:id/exec` | 执行非交互式命令 |
+| `GET` | `/api/images` | 镜像列表（附带使用容器） |
+| `POST` | `/api/images/pull?name=nginx` | 拉取镜像（NDJSON 进度流） |
+| `GET` / `DELETE` | `/api/images/:id` | 镜像详情 / 删除 |
+| `GET` / `POST` | `/api/volumes` | 卷列表 / 创建 |
+| `DELETE` | `/api/volumes/:name` | 删除卷 |
+| `GET` / `POST` | `/api/networks` | 网络列表 / 创建 |
+| `DELETE` | `/api/networks/:id` | 删除网络 |
+| `POST` | `/api/prune/:type` | 清理资源，`type` 为 `containers`、`images`、`volumes`、`networks`、`build`、`system` |
+
+> 出于跨站请求伪造（CSRF）防护，所有修改类 API（`POST` / `DELETE`）都需要带上自定义请求头 `X-Requested-With: DockDeck`。页面内的请求会自动携带；如果用脚本直接调用 API，请自行添加该请求头。
+
+## 已知限制
+
+- 只管理当前连接的一个 Docker Engine；不支持 Swarm、Kubernetes、Compose 编排或镜像构建。
+- 不支持完整交互式终端（TTY），`exec` 只适合执行一次性命令。
+- 没有用户体系和权限隔离，请用本机访问或外层代理鉴权。
+- 事件缓冲区只保存在内存中，重启服务后会重新从 Docker 读取最近 30 分钟内可用的事件；不会持久化历史日志。
+- 数据刷新间隔由前端 `setInterval` 控制；页面在后台时暂停自动刷新。
+
+## License
+
+MIT

@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="color-scheme" content="dark light">
+    <meta name="description" content="DockDeck — 零依赖的 Docker 可视化控制台">
+    <title>DockDeck · Docker 可视化控制台</title>
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+    <link rel="stylesheet" href="/css/style.css">
+    <script>
+      (function () {
+        try {
+          var theme = localStorage.getItem("dockdeck-theme");
+          if (!theme) {
+            theme =
+              window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches
+                ? "light"
+                : "dark";
+          }
+          document.documentElement.dataset.theme = theme;
+        } catch (error) {
+          document.documentElement.dataset.theme = "dark";
+        }
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="app">
+      <div class="boot">
+        <div class="boot-mark">
+          <svg width="28" height="28" viewBox="0 0 48 48" fill="none" aria-hidden="true">
+            <rect x="10" y="12" width="7" height="6" rx="1.4" fill="currentColor"/>
+            <rect x="18.5" y="12" width="7" height="6" rx="1.4" fill="currentColor"/>
+            <rect x="27" y="12" width="7" height="6" rx="1.4" fill="currentColor"/>
+            <rect x="18.5" y="5" width="7" height="6" rx="1.4" fill="currentColor"/>
+            <rect x="27" y="5" width="7" height="6" rx="1.4" fill="currentColor"/>
+            <path d="M7 22h33c.2 9.4-7.2 16-16.4 16C14.2 38 7 31.6 7 22z" fill="currentColor"/>
+            <path d="M40 24.4c2.5-.7 4.8-.2 6.2 1.3-1.9.9-4.2.9-6.4 0z" fill="currentColor"/>
+          </svg>
+        </div>
+        <div class="boot-spinner" aria-hidden="true"></div>
+        <span>正在加载 DockDeck…</span>
+      </div>
+    </div>
+    <div id="drawer-root"></div>
+    <div id="modal-root"></div>
+    <div id="toast-root" aria-live="polite"></div>
+    <noscript>
+      <div style="padding: 32px; text-align: center">
+        需要启用 JavaScript 才能使用 DockDeck。
+      </div>
+    </noscript>
+    <script type="module" src="/js/app.js"></script>
+  </body>
+</html>
