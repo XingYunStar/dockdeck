@@ -27,6 +27,7 @@ import {
   usageLevel,
 } from '../utils.js';
 import { errorState } from '../widgets.js';
+import { openVolumeFileManager } from './volume-files.js';
 
 function containerName(container) {
   return (
@@ -437,11 +438,13 @@ function mountsMarkup(mounts) {
         const destination = mount.Destination || mount.Target || '';
         const source = mount.Source || mount.Name || '';
         const readOnly = mount.RW === false || /^ro\b/.test(String(mount.Mode || ''));
-        return `<div class="mount-row">
+        const manageable = type === 'volume';
+        return `<div class="mount-row${manageable ? ' is-clickable' : ''}"${manageable ? ` data-action="open-volume" data-mount-destination="${esc(destination)}" data-volume-name="${esc(mount.Name || '')}" data-mount-read-only="${readOnly ? '1' : '0'}"` : ''}>
           <div class="mount-top">
             <span class="type-chip">${esc(typeLabels[type] || type)}</span>
             <span class="mount-dest mono" title="${esc(destination)}">${esc(destination)}</span>
             <span class="mode-chip ${readOnly ? 'is-ro' : ''}">${readOnly ? '只读' : '读写'}</span>
+            ${manageable ? `<button type="button" class="mount-file-btn" data-action="open-volume" title="查看和修改数据卷中的文件">${icon('folder', 12)}<span>文件</span></button>` : ''}
           </div>
           <div class="mount-source mono" title="${esc(source)}">${esc(source)}</div>
         </div>`;
@@ -540,6 +543,7 @@ function detailMarkup(inspect) {
   const networks = inspect.NetworkSettings?.Networks || {};
   const primary = stateAction(status === 'restarting' ? 'running' : status);
   const disabled = ['removing', 'dead'].includes(status);
+  const hasVolumeMounts = mounts.some((mount) => mount.Type === 'volume');
 
   return `
     <div class="drawer-actions">
@@ -600,6 +604,7 @@ function detailMarkup(inspect) {
     <section class="drawer-section">
       <div class="section-title">${icon('volume', 14)} 挂载 (${mounts.length})</div>
       ${mountsMarkup(mounts)}
+      ${hasVolumeMounts ? '<div class="drawer-muted mount-hint">点击数据卷行或“文件”按钮可查看和修改卷内文件。</div>' : ''}
     </section>
 
     ${
@@ -801,6 +806,23 @@ export function openContainerDrawer(container, { onChanged } = {}) {
     if (action === 'logs') {
       const name = inspect ? String(inspect.Name || '').replace(/^\//, '') : initialName;
       openLogsModal({ Id: id, Name: name });
+      return;
+    }
+    if (action === 'open-volume') {
+      const mountEl = button.closest('[data-mount-destination]');
+      const destination = mountEl?.dataset.mountDestination || '';
+      const mountInfo = (inspect?.Mounts || []).find(
+        (mount) => mount.Type === 'volume' && mount.Destination === destination,
+      );
+      if (!mountInfo) {
+        toast('未找到该数据卷挂载，请刷新后重试', 'error');
+        return;
+      }
+      openVolumeFileManager({
+        containerId: id,
+        containerName: inspect ? String(inspect.Name || '').replace(/^\//, '') : initialName,
+        mount: mountInfo,
+      });
       return;
     }
     if (action === 'delete') {

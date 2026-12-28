@@ -99,6 +99,44 @@ export const api = {
   removeNetwork: (id) =>
     request(`/api/networks/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 
+  volumeFiles: (containerId, { mount, path = '' }) =>
+    request(
+      withQuery(`/api/containers/${encodeURIComponent(containerId)}/files`, {
+        mount,
+        path,
+      }),
+    ),
+  volumeFile: (containerId, { mount, path }) =>
+    request(
+      withQuery(`/api/containers/${encodeURIComponent(containerId)}/files/content`, {
+        mount,
+        path,
+      }),
+    ),
+  writeVolumeFile: (containerId, payload) =>
+    request(`/api/containers/${encodeURIComponent(containerId)}/files/content`, {
+      method: 'PUT',
+      body: payload,
+    }),
+  createVolumeDir: (containerId, payload) =>
+    request(`/api/containers/${encodeURIComponent(containerId)}/files/mkdir`, {
+      method: 'POST',
+      body: payload,
+    }),
+  deleteVolumePath: (containerId, { mount, path }) =>
+    request(
+      withQuery(`/api/containers/${encodeURIComponent(containerId)}/files`, {
+        mount,
+        path,
+      }),
+      { method: 'DELETE' },
+    ),
+  volumeFileDownloadUrl: (containerId, { mount, path }) =>
+    withQuery(`/api/containers/${encodeURIComponent(containerId)}/files/download`, {
+      mount,
+      path,
+    }),
+
   prune: (type, { all = false } = {}) =>
     request(withQuery(`/api/prune/${encodeURIComponent(type)}`, { all: all ? 1 : 0 }), {
       method: 'POST',

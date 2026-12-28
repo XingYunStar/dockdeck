@@ -23,6 +23,9 @@ const EVENT_BUFFER_LIMIT = 200;
 const METRICS_CACHE_MS = 1500;
 const METRICS_CONCURRENCY = 48;
 const STATS_HISTORY_LIMIT = 1000;
+const MAX_TEXT_FILE_BYTES = 1024 * 1024;
+const MAX_FILE_WRITE_BODY_BYTES = 4 * 1024 * 1024;
+const MAX_DIRECTORY_ENTRIES = 2000;
 
 const EVENT_ACTIONS = new Set([
   'start',
@@ -1261,6 +1264,383 @@ async function removeVolume(name, searchParams) {
   return { ok: true };
 }
 
+/* -------------------------------------------------------------------------- */
+/* 容器数据卷文件管理                                                          */
+/* -------------------------------------------------------------------------- */
+
+function mapFsError(error) {
+  if (error?.status) return error;
+  const code = error?.code;
+  if (code === 'ENOENT') return httpError('文件或目录不存在', 404);
+  if (code === 'EACCES' || code === 'EPERM') return httpError('没有权限访问该文件', 403);
+  if (code === 'EEXIST') return httpError('目标已存在', 409);
+  if (code === 'ENOTDIR' || code === 'EISDIR') return httpError('路径类型不匹配', 400);
+  if (code === 'ENAMETOOLONG') return httpError('文件名过长', 400);
+  if (code === 'ENOSPC') return httpError('磁盘空间不足', 507);
+  return httpError(error?.message || '文件操作失败', 500);
+}
+
+function normalizeVolumePath(input) {
+  const raw = String(input ?? '');
+  if (raw.includes('\0')) throw httpError('路径包含非法字符', 400);
+  if (raw.includes('\\')) throw httpError('路径格式无效', 400);
+  if (raw.startsWith('/')) throw httpError('路径必须是相对路径', 400);
+  const segments = raw.split('/').filter(Boolean);
+  if (segments.some((segment) => segment === '.' || segment === '..')) {
+    throw httpError('路径不允许包含 . 或 ..', 400);
+  }
+  return segments;
+}
+
+/**
+ * 解析容器上的某个卷挂载点。只接受 Inspect 结果中真实存在的 volume 类型挂载，
+ * 而不是客户端直接传入的宿主机路径，避免任意路径读取。
+ */
+async function getVolumeAccess(containerId, mountDestination) {
+  const destination = String(mountDestination || '');
+  if (!destination.startsWith('/')) throw httpError('缺少数据卷挂载路径', 400);
+  const wanted = path.posix.normalize(destination);
+  const inspect = await dockerJSON('GET', `/containers/${encodeURIComponent(containerId)}/json`);
+  const mount = (inspect.Mounts || []).find(
+    (item) =>
+      item.Type === 'volume' &&
+      path.posix.normalize(item.Destination || '') === wanted,
+  );
+  if (!mount) throw httpError('该挂载点不是此容器的数据卷', 404);
+  if (!mount.Source) throw httpError('该数据卷没有可访问的宿主路径', 400);
+
+  let root;
+  try {
+    root = await fsp.realpath(mount.Source);
+    const info = await fsp.stat(root);
+    if (!info.isDirectory()) throw new Error('not a directory');
+  } catch {
+    throw httpError(
+      '无法访问数据卷所在的宿主机目录。请确认 DockDeck 能访问 Docker 数据卷目录（容器部署时需挂载 /var/lib/docker/volumes）',
+      503,
+    );
+  }
+
+  return {
+    inspect,
+    mount,
+    root,
+    readOnly: mount.RW === false,
+  };
+}
+
+function volumeCandidate(root, segments) {
+  const candidate = segments.length ? path.join(root, ...segments) : root;
+  if (candidate !== root && !candidate.startsWith(root + path.sep)) {
+    throw httpError('路径越界', 403);
+  }
+  return candidate;
+}
+
+async function volumeRealPath(root, candidate) {
+  let real;
+  try {
+    real = await fsp.realpath(candidate);
+  } catch (error) {
+    throw mapFsError(error);
+  }
+  if (real !== root && !real.startsWith(root + path.sep)) {
+    throw httpError('路径越界', 403);
+  }
+  return real;
+}
+
+async function mapLimit(items, limit, mapper) {
+  const results = new Array(items.length);
+  let cursor = 0;
+  async function worker() {
+    while (cursor < items.length) {
+      const index = cursor;
+      cursor += 1;
+      results[index] = await mapper(items[index], index);
+    }
+  }
+  const workerCount = Math.min(limit, Math.max(1, items.length));
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return results;
+}
+
+async function listVolumeFiles(containerId, searchParams) {
+  const access = await getVolumeAccess(containerId, searchParams.get('mount'));
+  const segments = normalizeVolumePath(searchParams.get('path') || '');
+  const candidate = volumeCandidate(access.root, segments);
+  const directory = await volumeRealPath(access.root, candidate);
+
+  let directoryStat;
+  try {
+    directoryStat = await fsp.stat(directory);
+  } catch (error) {
+    throw mapFsError(error);
+  }
+  if (!directoryStat.isDirectory()) throw httpError('目标不是目录', 400);
+
+  let dirents;
+  try {
+    dirents = await fsp.readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    throw mapFsError(error);
+  }
+
+  const order = { directory: 0, file: 1, symlink: 2, other: 3 };
+  const prepared = dirents
+    .map((entry) => ({
+      name: entry.name,
+      type: entry.isDirectory()
+        ? 'directory'
+        : entry.isFile()
+          ? 'file'
+          : entry.isSymbolicLink()
+            ? 'symlink'
+            : 'other',
+    }))
+    .sort(
+      (a, b) =>
+        order[a.type] - order[b.type] ||
+        a.name.localeCompare(b.name, 'zh-CN', { numeric: true, sensitivity: 'base' }),
+    );
+
+  const limited = prepared.slice(0, MAX_DIRECTORY_ENTRIES);
+  const entries = await mapLimit(limited, 48, async (entry) => {
+    let stat = null;
+    try {
+      stat = await fsp.lstat(path.join(directory, entry.name));
+    } catch {
+      stat = null;
+    }
+    return {
+      name: entry.name,
+      type: entry.type,
+      size: entry.type === 'file' ? (stat?.size ?? null) : null,
+      mtimeMs: stat?.mtimeMs ?? null,
+    };
+  });
+
+  return {
+    path: segments.join('/'),
+    mount: {
+      destination: access.mount.Destination,
+      name: access.mount.Name || '',
+      readOnly: access.readOnly,
+    },
+    entries,
+    truncated: prepared.length > MAX_DIRECTORY_ENTRIES,
+  };
+}
+
+async function readVolumeFile(containerId, searchParams) {
+  const access = await getVolumeAccess(containerId, searchParams.get('mount'));
+  const segments = normalizeVolumePath(searchParams.get('path') || '');
+  if (segments.length === 0) throw httpError('请选择文件', 400);
+  const candidate = volumeCandidate(access.root, segments);
+  const filePath = await volumeRealPath(access.root, candidate);
+
+  let stat;
+  try {
+    stat = await fsp.stat(filePath);
+  } catch (error) {
+    throw mapFsError(error);
+  }
+  if (!stat.isFile()) throw httpError('目标不是普通文件', 400);
+
+  const name = segments[segments.length - 1];
+  const base = {
+    path: segments.join('/'),
+    name,
+    size: stat.size,
+    mtimeMs: stat.mtimeMs,
+    readOnly: access.readOnly,
+  };
+
+  if (stat.size > MAX_TEXT_FILE_BYTES) {
+    return { ...base, binary: false, tooLarge: true, editable: false };
+  }
+
+  let buffer;
+  try {
+    buffer = await fsp.readFile(filePath);
+  } catch (error) {
+    throw mapFsError(error);
+  }
+  let binary = buffer.includes(0);
+  let content = '';
+  if (!binary) {
+    try {
+      content = new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+    } catch {
+      binary = true;
+    }
+  }
+
+  return {
+    ...base,
+    binary,
+    tooLarge: false,
+    editable: !binary && !access.readOnly,
+    content: binary ? undefined : content,
+  };
+}
+
+async function writeVolumeFile(containerId, body) {
+  const access = await getVolumeAccess(containerId, body.mount);
+  if (access.readOnly) throw httpError('该数据卷以只读方式挂载', 403);
+  const segments = normalizeVolumePath(body.path || '');
+  if (segments.length === 0) throw httpError('请填写文件名', 400);
+  if (typeof body.content !== 'string') throw httpError('文件内容格式无效', 400);
+
+  const contentBuffer = Buffer.from(body.content, 'utf8');
+  if (contentBuffer.byteLength > MAX_TEXT_FILE_BYTES) {
+    throw httpError('文件内容超过 1 MiB 的在线编辑限制', 413);
+  }
+
+  const name = segments.pop();
+  const parentCandidate = volumeCandidate(access.root, segments);
+  const parentPath = await volumeRealPath(access.root, parentCandidate);
+  let parentStat;
+  try {
+    parentStat = await fsp.stat(parentPath);
+  } catch (error) {
+    throw mapFsError(error);
+  }
+  if (!parentStat.isDirectory()) throw httpError('目标目录不存在', 404);
+
+  const target = path.join(parentPath, name);
+  let existing = null;
+  try {
+    existing = await fsp.lstat(target);
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw mapFsError(error);
+  }
+  if (existing) {
+    if (body.createOnly) throw httpError('文件已存在', 409);
+    if (existing.isSymbolicLink()) throw httpError('不支持修改符号链接文件', 400);
+    if (!existing.isFile()) throw httpError('目标不是普通文件', 400);
+  }
+
+  try {
+    await fsp.writeFile(target, contentBuffer);
+  } catch (error) {
+    throw mapFsError(error);
+  }
+
+  let stat = null;
+  try {
+    stat = await fsp.stat(target);
+  } catch {
+    stat = null;
+  }
+
+  return {
+    path: segments.concat(name).join('/'),
+    name,
+    size: contentBuffer.byteLength,
+    mtimeMs: stat?.mtimeMs ?? null,
+  };
+}
+
+async function createVolumeDir(containerId, body) {
+  const access = await getVolumeAccess(containerId, body.mount);
+  if (access.readOnly) throw httpError('该数据卷以只读方式挂载', 403);
+  const segments = normalizeVolumePath(body.path || '');
+  if (segments.length === 0) throw httpError('请填写文件夹名称', 400);
+  const name = segments.pop();
+  const parentCandidate = volumeCandidate(access.root, segments);
+  const parentPath = await volumeRealPath(access.root, parentCandidate);
+
+  let parentStat;
+  try {
+    parentStat = await fsp.stat(parentPath);
+  } catch (error) {
+    throw mapFsError(error);
+  }
+  if (!parentStat.isDirectory()) throw httpError('目标目录不存在', 404);
+
+  const target = path.join(parentPath, name);
+  try {
+    await fsp.mkdir(target);
+  } catch (error) {
+    if (error.code === 'EEXIST') throw httpError('文件夹已存在', 409);
+    throw mapFsError(error);
+  }
+  return { path: segments.concat(name).join('/'), name };
+}
+
+async function deleteVolumePath(containerId, searchParams) {
+  const access = await getVolumeAccess(containerId, searchParams.get('mount'));
+  if (access.readOnly) throw httpError('该数据卷以只读方式挂载', 403);
+  const segments = normalizeVolumePath(searchParams.get('path') || '');
+  if (segments.length === 0) throw httpError('不能删除数据卷根目录', 400);
+
+  const name = segments.pop();
+  const parentCandidate = volumeCandidate(access.root, segments);
+  const parentPath = await volumeRealPath(access.root, parentCandidate);
+  let parentStat;
+  try {
+    parentStat = await fsp.stat(parentPath);
+  } catch (error) {
+    throw mapFsError(error);
+  }
+  if (!parentStat.isDirectory()) throw httpError('父目录不存在', 404);
+
+  const target = path.join(parentPath, name);
+  let stat;
+  try {
+    stat = await fsp.lstat(target);
+  } catch (error) {
+    throw mapFsError(error);
+  }
+
+  try {
+    if (stat.isDirectory() && !stat.isSymbolicLink()) {
+      await fsp.rm(target, { recursive: true, force: false });
+    } else {
+      await fsp.unlink(target);
+    }
+  } catch (error) {
+    throw mapFsError(error);
+  }
+
+  return { ok: true, path: segments.concat(name).join('/') };
+}
+
+async function downloadVolumeFile(res, containerId, searchParams) {
+  const access = await getVolumeAccess(containerId, searchParams.get('mount'));
+  const segments = normalizeVolumePath(searchParams.get('path') || '');
+  if (segments.length === 0) throw httpError('请选择文件', 400);
+  const candidate = volumeCandidate(access.root, segments);
+  const filePath = await volumeRealPath(access.root, candidate);
+
+  let stat;
+  try {
+    stat = await fsp.stat(filePath);
+  } catch (error) {
+    throw mapFsError(error);
+  }
+  if (!stat.isFile()) throw httpError('目标不是普通文件', 400);
+
+  const name = segments[segments.length - 1];
+  const asciiName = name.replace(/[^\x20-\x7E]/g, '_').replace(/["\\]/g, '_') || 'download';
+  const encodedName = encodeURIComponent(name).replace(
+    /['()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`,
+  );
+
+  res.writeHead(200, {
+    'Content-Type': 'application/octet-stream',
+    'Content-Length': stat.size,
+    'Content-Disposition': `attachment; filename="${asciiName}"; filename*=UTF-8''${encodedName}`,
+    'Cache-Control': 'no-store',
+    'X-Content-Type-Options': 'nosniff',
+  });
+  const stream = fs.createReadStream(filePath);
+  stream.on('error', () => res.destroy());
+  stream.pipe(res);
+}
+
 async function getNetworks() {
   const [networks, containers] = await Promise.all([
     dockerJSON('GET', '/networks'),
@@ -1562,6 +1942,43 @@ async function handleApi(req, res, method, url) {
       if (action === 'exec' && method === 'POST') {
         const body = await readJsonBody(req);
         return sendJson(res, 200, await execInContainer(id, body));
+      }
+
+      if (action === 'files') {
+        if (!extra) {
+          if (method === 'GET') {
+            return sendJson(res, 200, await listVolumeFiles(id, url.searchParams));
+          }
+          if (method === 'DELETE') {
+            return sendJson(res, 200, await deleteVolumePath(id, url.searchParams));
+          }
+          throw httpError('不支持的请求方法', 405);
+        }
+
+        if (extra === 'content') {
+          if (method === 'GET') {
+            return sendJson(res, 200, await readVolumeFile(id, url.searchParams));
+          }
+          if (method === 'PUT') {
+            const body = await readJsonBody(req, MAX_FILE_WRITE_BODY_BYTES);
+            return sendJson(res, 200, await writeVolumeFile(id, body));
+          }
+          throw httpError('不支持的请求方法', 405);
+        }
+
+        if (extra === 'mkdir') {
+          if (method !== 'POST') throw httpError('不支持的请求方法', 405);
+          const body = await readJsonBody(req);
+          return sendJson(res, 200, await createVolumeDir(id, body));
+        }
+
+        if (extra === 'download') {
+          if (method !== 'GET') throw httpError('不支持的请求方法', 405);
+          await downloadVolumeFile(res, id, url.searchParams);
+          return;
+        }
+
+        throw httpError('接口不存在', 404);
       }
 
       if (method === 'POST') {
