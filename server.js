@@ -20,6 +20,9 @@ const MAX_BODY_BYTES = 1024 * 1024;
 const STATS_CACHE_MS = 4000;
 const SSE_HEARTBEAT_MS = 15000;
 const EVENT_BUFFER_LIMIT = 200;
+const METRICS_CACHE_MS = 1500;
+const METRICS_CONCURRENCY = 48;
+const STATS_HISTORY_LIMIT = 1000;
 
 const EVENT_ACTIONS = new Set([
   'start',
@@ -621,6 +624,9 @@ async function getOverview() {
 }
 
 const statsCache = { at: 0, data: [] };
+const metricsCache = { at: 0, data: null };
+let metricsPromise = null;
+const statsCounterHistory = new Map();
 
 async function getStats() {
   if (Date.now() - statsCache.at < STATS_CACHE_MS) return statsCache.data;
@@ -669,18 +675,161 @@ async function getStats() {
   return results;
 }
 
+function extractNetworkStats(networks) {
+  let rxBytes = 0;
+  let txBytes = 0;
+  let rxPackets = 0;
+  let txPackets = 0;
+  for (const network of Object.values(networks || {})) {
+    rxBytes += Number(network?.rx_bytes) || 0;
+    txBytes += Number(network?.tx_bytes) || 0;
+    rxPackets += Number(network?.rx_packets) || 0;
+    txPackets += Number(network?.tx_packets) || 0;
+  }
+  return { rxBytes, txBytes, rxPackets, txPackets };
+}
+
+function extractBlockIoStats(blkioStats) {
+  let readBytes = 0;
+  let writeBytes = 0;
+  for (const entry of blkioStats?.io_service_bytes_recursive || []) {
+    const operation = String(entry.op || '').toLowerCase();
+    const value = Number(entry.value) || 0;
+    if (operation === 'read') readBytes += value;
+    else if (operation === 'write') writeBytes += value;
+  }
+  return { readBytes, writeBytes };
+}
+
+/**
+ * 由相邻两次 stats 采样计算网络与块设备 I/O 速率。
+ * Docker 的 stats 接口返回的是累计值，前端需要“当前使用情况”时使用速率。
+ */
+function updateStatsRates(id, snapshot) {
+  const previous = statsCounterHistory.get(id);
+  let rates = null;
+
+  if (previous) {
+    const seconds = (snapshot.at - previous.at) / 1000;
+    if (seconds > 0.05) {
+      const rate = (current, before) => {
+        const delta = current - before;
+        return delta > 0 ? delta / seconds : 0;
+      };
+      rates = {
+        networkRxBytesPerSec: rate(snapshot.networkRx, previous.networkRx),
+        networkTxBytesPerSec: rate(snapshot.networkTx, previous.networkTx),
+        blockReadBytesPerSec: rate(snapshot.blockRead, previous.blockRead),
+        blockWriteBytesPerSec: rate(snapshot.blockWrite, previous.blockWrite),
+        windowSeconds: seconds,
+      };
+    }
+  }
+
+  statsCounterHistory.set(id, snapshot);
+  if (statsCounterHistory.size > STATS_HISTORY_LIMIT) {
+    const cutoff = snapshot.at - 60 * 60 * 1000;
+    for (const [key, value] of statsCounterHistory) {
+      if (value.at < cutoff) statsCounterHistory.delete(key);
+    }
+    while (statsCounterHistory.size > STATS_HISTORY_LIMIT) {
+      statsCounterHistory.delete(statsCounterHistory.keys().next().value);
+    }
+  }
+
+  return rates;
+}
+
 async function getContainerStats(id) {
   const encoded = encodeURIComponent(id);
-  const stats = await dockerJSON('GET', `/containers/${encoded}/stats?stream=false`);
+  const stats = await dockerJSON(
+    'GET',
+    `/containers/${encoded}/stats?stream=false`,
+    undefined,
+    { timeoutMs: 10000 },
+  );
+  const sampledAt = Date.now();
   const memory = calculateMemory(stats.memory_stats);
   const pids = Number(stats.pids_stats?.current);
+  const network = extractNetworkStats(stats.networks);
+  const blockIo = extractBlockIoStats(stats.blkio_stats);
+  const rates = updateStatsRates(id, {
+    at: sampledAt,
+    networkRx: network.rxBytes,
+    networkTx: network.txBytes,
+    blockRead: blockIo.readBytes,
+    blockWrite: blockIo.writeBytes,
+  });
+
   return {
     cpuPercent: calculateCpu(stats),
     memoryUsage: memory.usage,
     memoryLimit: memory.limit,
     memoryPercent: memory.limit > 0 ? (memory.usage / memory.limit) * 100 : 0,
     pids: Number.isFinite(pids) ? pids : null,
+    network,
+    blockIo,
+    rates,
+    sampledAt,
   };
+}
+
+async function collectMetrics() {
+  const containers = await dockerJSON('GET', '/containers/json?all=0');
+  const results = new Array(containers.length);
+  let cursor = 0;
+
+  async function worker() {
+    while (cursor < containers.length) {
+      const index = cursor;
+      cursor += 1;
+      const container = containers[index];
+      const name = (container.Names?.[0] || shortId(container.Id)).replace(/^\//, '');
+      const state = container.State || 'running';
+      try {
+        const stats = await getContainerStats(container.Id);
+        results[index] = {
+          id: container.Id,
+          name,
+          state,
+          ...stats,
+        };
+      } catch {
+        results[index] = {
+          id: container.Id,
+          name,
+          state,
+          unavailable: true,
+        };
+      }
+    }
+  }
+
+  const workerCount = Math.min(METRICS_CONCURRENCY, Math.max(1, containers.length));
+  await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  return { containers: results, sampledAt: Date.now() };
+}
+
+async function getMetrics() {
+  if (metricsCache.data && Date.now() - metricsCache.at < METRICS_CACHE_MS) {
+    return metricsCache.data;
+  }
+  if (metricsPromise) return metricsPromise;
+
+  metricsPromise = collectMetrics()
+    .then((data) => {
+      metricsCache.at = Date.now();
+      metricsCache.data = data;
+      return data;
+    })
+    .finally(() => {
+      metricsPromise = null;
+    });
+  return metricsPromise;
+}
+
+function invalidateMetricsCache() {
+  metricsCache.at = 0;
 }
 
 function normalizeEvent(raw) {
@@ -877,6 +1026,7 @@ async function createContainer(body) {
     }
   }
 
+  invalidateMetricsCache();
   return {
     id: created.Id,
     name,
@@ -892,6 +1042,7 @@ async function containerAction(id, action) {
   if (!allowed.includes(action)) throw httpError('不支持的容器操作', 404);
   const query = action === 'stop' || action === 'restart' ? '?t=10' : '';
   await dockerJSON('POST', `/containers/${encoded}/${action}${query}`);
+  invalidateMetricsCache();
   return { ok: true };
 }
 
@@ -902,6 +1053,8 @@ async function removeContainer(id, searchParams) {
     'DELETE',
     `/containers/${encodeURIComponent(id)}?force=${force ? 1 : 0}&v=${volumes ? 1 : 0}`,
   );
+  statsCounterHistory.delete(id);
+  invalidateMetricsCache();
   return { ok: true };
 }
 
@@ -1349,6 +1502,10 @@ async function handleApi(req, res, method, url) {
 
     if (pathname === '/api/stats' && method === 'GET') {
       return sendJson(res, 200, await getStats());
+    }
+
+    if (pathname === '/api/metrics' && method === 'GET') {
+      return sendJson(res, 200, await getMetrics());
     }
 
     if (pathname === '/api/events' && method === 'GET') {

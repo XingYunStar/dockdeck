@@ -4,16 +4,19 @@
 
 <h1 align="center">DockDeck</h1>
 
-<p align="center">零依赖的 Docker 可视化控制台 —— 用浏览器管理容器、镜像、数据卷、网络和磁盘空间。</p>
+<p align="center">零依赖的 Docker 可视化控制台 —— 用浏览器管理容器、镜像、数据卷、网络和磁盘空间，并查看每个容器的 CPU、内存、网络与磁盘 I/O。</p>
 
 ![DockDeck 概览](docs/screenshot-overview.png)
+
+![资源监控](docs/screenshot-resources.png)
 
 ## 功能
 
 | 页面 | 能力 |
 | --- | --- |
 | 概览 | 容器 / 镜像 / 卷 / 网络统计、容器状态环形图、内存占用 Top 6、存储占用、引擎信息、最近事件 |
-| 容器 | 列表、状态筛选、搜索、启动 / 停止 / 重启 / 恢复 / 删除、资源统计、实时日志、详情抽屉、非交互式 `exec` |
+| 资源监控 | 运行中容器的 CPU、内存、网络收发、磁盘读写与 PIDs，支持按资源排序、搜索，小字显示最近采样速率 |
+| 容器 | 列表、状态筛选、搜索、启动 / 停止 / 重启 / 恢复 / 删除、CPU / 内存 / 网络 / 磁盘 I/O 详情、实时日志、详情抽屉、非交互式 `exec` |
 | 镜像 | 列表、搜索、拉取（分层进度）、查看详情、从镜像创建容器、删除 |
 | 数据卷 | 列表、搜索、按使用状态筛选、创建、删除（显示占用大小与挂载点） |
 | 网络 | 列表、搜索、创建（支持桥接 / overlay 等及子网、网关）、查看详情与连接容器、删除（内置网络受保护） |
@@ -23,6 +26,7 @@
 
 - 深色 / 浅色主题，自动跟随系统，也可手动切换并记住选择。
 - 自动刷新（3 / 5 / 10 / 30 秒或关闭），也可以手动刷新。
+- 资源监控页与容器详情抽屉实时展示 CPU、内存、网络和磁盘 I/O；网络 / 磁盘同时显示累计值与相邻采样速率。
 - 响应式布局，手机端使用抽屉式导航。
 - 后端零第三方依赖，直接调用 Docker Engine API；不需要安装 Docker CLI 或 Docker SDK。
 - 所有页面均在浏览器侧调用同源 API，不依赖 CDN 或外部资源。
@@ -78,6 +82,11 @@ DOCKER_HOST=tcp://127.0.0.1:2375 node server.js
   - 数据卷每行一条：`/host/data:/data` 或 `my-volume:/data:ro`。宿主机路径必须是绝对路径。
   - 环境变量每行一条：`KEY=VALUE`。
   - 启动命令支持单引号、双引号和反斜杠转义；留空使用镜像默认命令。
+- **资源监控**
+  - 列出所有运行中的容器；CPU 100% 代表 1 个 CPU 核心，多核容器可以超过 100%。
+  - 网络和磁盘 I/O 的主数值是容器启动以来的累计值，右侧小字是最近一次采样速率；首次打开时速率可能暂时显示 `—`。
+  - 支持按 CPU、内存、网络速率、磁盘速率或名称排序，以及按名称 / ID 搜索；点击行可打开容器详情。
+  - 容器详情抽屉中的资源指标每 2.5 秒自动刷新，关闭抽屉后停止轮询。
 - **镜像**
   - 拉取镜像时如果不写标签，默认拉取 `latest`；进度按镜像层统计。
   - 使用中的镜像可以查看使用的容器数量；删除失败时 Docker 的错误会显示在通知中。
@@ -133,7 +142,7 @@ docker compose up -d --build
 │       ├── api.js            # 前端 API 封装与流式拉取
 │       ├── utils.js          # 图标、格式化、弹层、Toast、确认框
 │       ├── widgets.js        # 概览 / 系统页复用组件
-│       ├── pages/            # overview / containers / images / volumes / networks / system
+│       ├── pages/            # overview / resources / containers / images / volumes / networks / system
 │       └── dialogs/          # 容器、镜像相关弹层
 ├── docs/                     # 文档截图
 ├── Dockerfile
@@ -149,10 +158,11 @@ docker compose up -d --build
 | `GET` | `/api/health` | 引擎状态与资源计数（侧边栏、轮询） |
 | `GET` | `/api/overview` | 概览聚合数据 |
 | `GET` | `/api/stats` | 运行中容器内存占用 |
+| `GET` | `/api/metrics` | 所有运行中容器的 CPU、内存、网络、磁盘 I/O、PIDs 与速率（资源监控页） |
 | `GET` | `/api/events?minutes=30` | 最近的生命周期事件 |
 | `GET` / `POST` | `/api/containers` | 列表 / 创建容器 |
 | `GET` / `DELETE` | `/api/containers/:id` | 详情 / 删除容器 |
-| `GET` | `/api/containers/:id/stats` | 容器 CPU 与内存 |
+| `GET` | `/api/containers/:id/stats` | 容器 CPU、内存、网络、磁盘 I/O、PIDs 与速率 |
 | `GET` | `/api/containers/:id/logs` | 日志快照 |
 | `GET` | `/api/containers/:id/logs/stream` | 实时日志（SSE） |
 | `POST` | `/api/containers/:id/:action` | 容器状态操作：`start` / `stop` / `restart` / `kill` / `pause` / `unpause` |
@@ -173,6 +183,8 @@ docker compose up -d --build
 - 只管理当前连接的一个 Docker Engine；不支持 Swarm、Kubernetes、Compose 编排或镜像构建。
 - 不支持完整交互式终端（TTY），`exec` 只适合执行一次性命令。
 - 没有用户体系和权限隔离，请用本机访问或外层代理鉴权。
+- 资源监控基于 Docker 的 `stats` 接口；容器很多时，一次全量采集可能需要数秒，建议适当调大自动刷新间隔。
+- 网络 / 磁盘 I/O 的速率由相邻两次采样计算，容器重启后累计计数会重置。
 - 事件缓冲区只保存在内存中，重启服务后会重新从 Docker 读取最近 30 分钟内可用的事件；不会持久化历史日志。
 - 数据刷新间隔由前端 `setInterval` 控制；页面在后台时暂停自动刷新。
 

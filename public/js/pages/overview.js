@@ -142,7 +142,7 @@ function resourceRows(stats) {
         })
         .join('')}
     </div>
-    <div class="panel-note">共 ${stats.length} 个运行中容器，按内存使用排序${stats.length > 6 ? '，仅显示前 6 名' : ''}。</div>`;
+    <div class="panel-note">共 ${stats.length} 个运行中容器，按内存使用排序${stats.length > 6 ? '，仅显示前 6 名' : ''}。 <a class="text-link" href="#/resources">查看资源监控 ${icon('chevronRight', 12)}</a></div>`;
 }
 
 export default {

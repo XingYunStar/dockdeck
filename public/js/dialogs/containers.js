@@ -12,6 +12,7 @@ import {
   friendlyError,
   formatBytes,
   formatPercent,
+  formatRate,
   formatDateTime,
   formatDuration,
   timeAgo,
@@ -23,6 +24,7 @@ import {
   stripAnsi,
   copyText,
   downloadText,
+  usageLevel,
 } from '../utils.js';
 import { errorState } from '../widgets.js';
 
@@ -354,6 +356,8 @@ const ACTION_TOAST = {
   kill: '已终止',
 };
 
+const STATS_POLL_INTERVAL_MS = 2500;
+
 const RESTART_POLICY_LABELS = {
   no: '不自动重启',
   'on-failure': '失败时重启',
@@ -458,32 +462,62 @@ function metricsPlaceholder() {
       <div class="skeleton" style="width:102px;height:24px;margin-top:7px"></div>
       <div class="skeleton" style="width:100%;height:6px;margin-top:11px"></div>
     </div>
+    <div class="metric-card">
+      <div class="metric-label">${icon('network', 13)} 网络 I/O</div>
+      <div class="skeleton" style="width:72%;height:13px;margin-top:9px"></div>
+      <div class="skeleton" style="width:58%;height:13px;margin-top:8px"></div>
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">${icon('hardDrive', 13)} 磁盘读写</div>
+      <div class="skeleton" style="width:64%;height:13px;margin-top:9px"></div>
+      <div class="skeleton" style="width:76%;height:13px;margin-top:8px"></div>
+    </div>
   </div>`;
 }
 
-function levelClass(percent) {
-  if (percent >= 90) return 'is-danger';
-  if (percent >= 70) return 'is-warn';
-  return '';
+function ioRow(label, totalBytes, rate) {
+  return `<div class="io-row">
+    <span class="io-label">${label}</span>
+    <span class="io-total" title="${esc(formatBytes(totalBytes))}">${esc(formatBytes(totalBytes))}</span>
+    <span class="io-rate" title="最近一次采样速率">${esc(formatRate(rate))}</span>
+  </div>`;
 }
 
 function metricsMarkup(stats) {
   const cpu = Number(stats.cpuPercent) || 0;
   const memPercent = Number(stats.memoryPercent) || 0;
   const memoryLimit = Number(stats.memoryLimit) || 0;
+  const pids = stats.pids;
+  const network = stats.network || {};
+  const blockIo = stats.blockIo || {};
+  const rates = stats.rates || {};
+  const pidsText = pids !== null && pids !== undefined ? ` · ${esc(String(pids))} 进程` : '';
+
   return `<div class="metric-grid">
     <div class="metric-card">
       <div class="metric-label">${icon('cpu', 13)} CPU 使用率</div>
       <div class="metric-value">${esc(formatPercent(cpu, 1))}</div>
-      <div class="metric-bar"><span class="${levelClass(cpu)}" style="width:${Math.min(100, Math.max(0, cpu))}%"></span></div>
+      <div class="metric-sub">100% 代表 1 个 CPU 核心</div>
+      <div class="metric-bar"><span class="${usageLevel(cpu)}" style="width:${Math.min(100, Math.max(0, cpu))}%"></span></div>
     </div>
     <div class="metric-card">
       <div class="metric-label">${icon('activity', 13)} 内存占用</div>
       <div class="metric-value">${esc(formatBytes(stats.memoryUsage))}</div>
-      <div class="metric-sub">${memoryLimit > 0 ? `${esc(formatPercent(memPercent, 1))} · 上限 ${esc(formatBytes(memoryLimit))}` : '无内存上限数据'}${stats.pids !== null && stats.pids !== undefined ? ` · ${esc(String(stats.pids))} 进程` : ''}</div>
-      <div class="metric-bar"><span class="${levelClass(memPercent)}" style="width:${Math.min(100, Math.max(0, memPercent))}%"></span></div>
+      <div class="metric-sub">${memoryLimit > 0 ? `${esc(formatPercent(memPercent, 1))} · 上限 ${esc(formatBytes(memoryLimit))}` : '无内存上限数据'}${pidsText}</div>
+      <div class="metric-bar"><span class="${usageLevel(memPercent)}" style="width:${Math.min(100, Math.max(0, memPercent))}%"></span></div>
     </div>
-  </div>`;
+    <div class="metric-card">
+      <div class="metric-label">${icon('network', 13)} 网络 I/O</div>
+      ${ioRow('↓ 接收', network.rxBytes || 0, rates.networkRxBytesPerSec)}
+      ${ioRow('↑ 发送', network.txBytes || 0, rates.networkTxBytesPerSec)}
+    </div>
+    <div class="metric-card">
+      <div class="metric-label">${icon('hardDrive', 13)} 磁盘读写</div>
+      ${ioRow('读', blockIo.readBytes || 0, rates.blockReadBytesPerSec)}
+      ${ioRow('写', blockIo.writeBytes || 0, rates.blockWriteBytesPerSec)}
+    </div>
+  </div>
+  <div class="metric-note">网络 / 磁盘数值为容器启动以来的累计 I/O，右侧为最近一次采样速率。</div>`;
 }
 
 function detailMarkup(inspect) {
@@ -524,7 +558,7 @@ function detailMarkup(inspect) {
     </div>
 
     <section class="drawer-section">
-      <div class="section-title">${icon('activity', 14)} 资源占用</div>
+      <div class="section-title">${icon('activity', 14)} 资源占用${running ? '<span class="live-indicator"><span class="live-dot"></span>实时刷新</span>' : ''}</div>
       <div id="container-metrics">${running ? metricsPlaceholder() : '<div class="metrics-unavailable">容器未运行，暂无实时资源数据</div>'}</div>
     </section>
 
@@ -614,6 +648,9 @@ export function openContainerDrawer(container, { onChanged } = {}) {
   let alive = true;
   let detailSeq = 0;
   let inspect = null;
+  let statsTimer = null;
+  let statsLoading = false;
+  let statsFailures = 0;
 
   const drawer = openDrawer({
     title: initialName,
@@ -627,6 +664,7 @@ export function openContainerDrawer(container, { onChanged } = {}) {
     onClose: () => {
       alive = false;
       detailSeq += 1;
+      stopStatsPolling();
     },
   });
 
@@ -641,16 +679,40 @@ export function openContainerDrawer(container, { onChanged } = {}) {
     drawer.subtitleEl.innerHTML = `${statusPill(status)}<span class="sub-sep">·</span><span class="mono">${esc(shortId(id, 12))}</span>`;
   }
 
-  async function loadStats(token) {
+  function stopStatsPolling() {
+    if (statsTimer) {
+      clearInterval(statsTimer);
+      statsTimer = null;
+    }
+  }
+
+  function startStatsPolling() {
+    if (statsTimer || !alive) return;
+    statsTimer = setInterval(() => {
+      if (!alive || document.hidden) return;
+      if (!inspect?.State?.Running) return;
+      loadStats();
+    }, STATS_POLL_INTERVAL_MS);
+  }
+
+  async function loadStats() {
+    if (!alive || statsLoading) return;
+    const token = detailSeq;
+    statsLoading = true;
     try {
       const stats = await api.containerStats(id);
       if (!alive || token !== detailSeq) return;
+      statsFailures = 0;
       const target = body.querySelector('#container-metrics');
       if (target) target.innerHTML = metricsMarkup(stats);
     } catch {
       if (!alive || token !== detailSeq) return;
+      statsFailures += 1;
       const target = body.querySelector('#container-metrics');
       if (target) target.innerHTML = '<div class="metrics-unavailable">统计数据暂时不可用</div>';
+      if (statsFailures >= 3) stopStatsPolling();
+    } finally {
+      statsLoading = false;
     }
   }
 
@@ -664,7 +726,13 @@ export function openContainerDrawer(container, { onChanged } = {}) {
       body.innerHTML = detailMarkup(data);
       body.scrollTop = scrollTop;
       updateHeader(data);
-      if (data.State?.Running) loadStats(token);
+      if (data.State?.Running) {
+        statsFailures = 0;
+        startStatsPolling();
+        loadStats();
+      } else {
+        stopStatsPolling();
+      }
     } catch (error) {
       if (!alive || token !== detailSeq) return;
       if (!inspect) {

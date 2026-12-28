@@ -51,6 +51,7 @@ export const api = {
   health: () => request('/api/health'),
   overview: () => request('/api/overview'),
   stats: () => request('/api/stats'),
+  metrics: () => request('/api/metrics'),
   events: (minutes = 30) => request(withQuery('/api/events', { minutes })),
 
   containers: () => request('/api/containers'),

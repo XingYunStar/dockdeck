@@ -195,6 +195,24 @@ export function formatPercent(value, digits = 1) {
   return `${number.toFixed(digits)}%`;
 }
 
+export function formatRate(bytesPerSecond) {
+  if (
+    bytesPerSecond === null ||
+    bytesPerSecond === undefined ||
+    !Number.isFinite(Number(bytesPerSecond))
+  ) {
+    return '—';
+  }
+  return `${formatBytes(Number(bytesPerSecond))}/s`;
+}
+
+export function usageLevel(percent) {
+  const value = Number(percent) || 0;
+  if (value >= 90) return 'is-danger';
+  if (value >= 70) return 'is-warn';
+  return '';
+}
+
 export function shortId(id, length = 12) {
   return String(id || '')
     .replace(/^sha256:/, '')

@@ -4,6 +4,7 @@ import { api } from './api.js';
 import { icon, brandMark, closeAllOverlays, friendlyError, toast } from './utils.js';
 import { errorState } from './widgets.js';
 import overviewPage from './pages/overview.js';
+import resourcesPage from './pages/resources.js';
 import containersPage from './pages/containers.js';
 import imagesPage from './pages/images.js';
 import volumesPage from './pages/volumes.js';
@@ -18,6 +19,14 @@ const ROUTES = [
     title: '概览',
     subtitle: 'Docker 引擎与资源使用情况',
     page: overviewPage,
+  },
+  {
+    name: 'resources',
+    label: '资源',
+    iconName: 'activity',
+    title: '资源监控',
+    subtitle: '运行中容器的 CPU、内存、网络与磁盘 I/O',
+    page: resourcesPage,
   },
   {
     name: 'containers',
